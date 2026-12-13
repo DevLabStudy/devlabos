@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="pl">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Support & Bug Reports - RokiTOS</title>
+    <title>Wsparcie i zgłaszanie błędów — DevLabOS</title>
     <style>
         :root {
             --bg-color: #12141a;
@@ -142,39 +142,39 @@
 <body>
 
     <div class="top-bar">
-        <a href="https://rokitos.devlabstudy.ovh" class="back-link">&larr; Back to RokiTOS Home</a>
+        <a href="/" class="back-link">&larr; Powrót do DevLabOS</a>
     </div>
 
     <div class="container">
-        <h1>Support & Bug Reporting</h1>
-        <p class="subtitle">Need help with RokiTOS or found something broken? Get in touch with us.</p>
+        <h1>Wsparcie i zgłaszanie błędów</h1>
+        <p class="subtitle">Potrzebujesz pomocy z DevLabOS lub znalazłeś błąd? Napisz do nas.</p>
 
         <div class="card">
-            <h2>Direct Channels</h2>
-            <p>Prefer writing via email? Reach out directly to our dedicated teams:</p>
+            <h2>Kontakt</h2>
+            <p>Skontaktuj się z nami bezpośrednio przez e-mail:</p>
             <ul class="email-channels">
-                <li><strong>General Support:</strong> <a href="mailto:support@rokitos.devlabstudy.ovh">support@rokitos.devlabstudy.ovh</a></li>
-                <li><strong>Bug Reports & Issues:</strong> <a href="mailto:bugs@rokitos.devlabstudy.ovh">bugs@rokitos.devlabstudy.ovh</a></li>
+                <li><strong>Wsparcie:</strong> <a href="mailto:widzowie@devlabstudy.ovh">widzowie@devlabstudy.ovh</a></li>
+                <li><strong>Zgłaszanie błędów:</strong> <a href="mailto:bledy@devlabstudy.ovh">bledy@devlabstudy.ovh</a></li>
             </ul>
         </div>
 
         <div class="card">
-            <h2>Quick Bug Report Form</h2>
-            <p>Submit an issue description directly. (Note: Forms use mailto redirection or can be integrated with backend handlers).</p>
-            <form action="mailto:bugs@rokitos.devlabstudy.ovh" method="POST" enctype="text/plain">
+            <h2>Szybkie zgłoszenie błędu</h2>
+            <p>Wypełnij formularz, aby przygotować wiadomość e-mail do zespołu.</p>
+            <form action="mailto:bledy@devlabstudy.ovh" method="POST" enctype="text/plain">
                 <div class="form-group">
-                    <label for="name">Your Name / Handle</label>
-                    <input type="text" id="name" name="Name" required placeholder="e.g. LinuxUser">
+                    <label for="name">Imię lub nick</label>
+                    <input type="text" id="name" name="Name" required placeholder="np. LinuxUser">
                 </div>
                 <div class="form-group">
-                    <label for="version">RokiTOS Version</label>
-                    <input type="text" id="version" name="Version" value="v1.0 Stable" required>
+                    <label for="version">Wersja DevLabOS</label>
+                    <input type="text" id="version" name="Version" value="1.0 Vanguard" required>
                 </div>
                 <div class="form-group">
-                    <label for="message">Issue Description / Error Logs</label>
-                    <textarea id="message" name="Message" rows="5" required placeholder="Describe what went wrong or paste error output..."></textarea>
+                    <label for="message">Opis problemu lub komunikat błędu</label>
+                    <textarea id="message" name="Message" rows="5" required placeholder="Opisz problem lub wklej komunikat błędu..."></textarea>
                 </div>
-                <button type="submit" class="btn">Send Bug Report</button>
+                <button type="submit" class="btn">Wyślij zgłoszenie</button>
             </form>
         </div>
     </div>
