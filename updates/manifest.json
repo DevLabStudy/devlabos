@@ -1,0 +1,15 @@
+{
+  "latest_version": "1.0",
+  "codename": "Vanguard",
+  "channel": "stable",
+  "releases": [
+    {
+      "version": "1.0",
+      "codename": "Vanguard",
+      "release_date": "2026-04-01",
+      "notes": "Stabilne wydanie DevLabOS 1.0 Vanguard oparte na Debianie 12 Bookworm, środowisku XFCE 4.18, instalatorze Calamares oraz menedżerze pakietów dinstall v2.0+.",
+      "patch_deb_url": "",
+      "patch_sha256": ""
+    }
+  ]
+}

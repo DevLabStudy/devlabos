@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Aktualizacje systemu DevLabOS
+GenericName=Menedżer aktualizacji OTA
+Comment=Sprawdź i zainstaluj aktualizacje punktowe DevLabOS oraz pakiety systemowe
+Exec=devlabos-update
+Icon=system-software-update
+Terminal=false
+Categories=System;Settings;
+Keywords=update;upgrade;ota;devlabos;dinstall;
+StartupNotify=true

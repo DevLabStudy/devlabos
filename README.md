@@ -142,3 +142,30 @@ The `live-build` configuration and hooks are not part of this repository at this
 ## License
 
 The MIT license in [`LICENSE`](LICENSE) applies to the original website source and original project scripts or artwork in this repository. Debian, Linux, XFCE, Calamares, firmware, and other software distributed in a future ISO are separate works and remain subject to their own copyright notices and licenses. The repository's MIT license does not replace or relicense those components.
+
+
+---
+
+## System aktualizacji punktowych OTA (`devlabos-update`) i struktura strony
+
+### Struktura plików
+- `index.html` — strona główna DevLabOS 1.0 „Vanguard” (z animacjami CSS/Vanilla JS, sekcją ekosystemu `dinstall` v2.0+ oraz osią aktualizacji `#updates`).
+- `updates/manifest.json` — zdalny manifest OTA serwowany pod `https://devlabos.devlabstudy.ovh/updates/manifest.json`.
+- `config/includes.chroot/etc/devlabos-release` — plik identyfikacji wersji systemu (`/etc/devlabos-release`).
+- `config/includes.chroot/usr/local/bin/devlabos-update` — narzędzie aktualizacyjne w Pythonie 3 (GTK 3 GUI + tryby `--check`, `--cli`, `--notify`).
+- `config/includes.chroot/usr/share/applications/devlabos-update.desktop` — aktywator w menu XFCE (`System;Settings;`).
+- `config/includes.chroot/etc/xdg/autostart/devlabos-update-notifier.desktop` — lekki notifier w tle po zalogowaniu.
+
+### Jak działa `devlabos-update`
+1. Odczytuje bieżącą wersję z `/etc/devlabos-release`.
+2. Pobiera `https://devlabos.devlabstudy.ovh/updates/manifest.json` (z fallbackiem do GitHub Releases API).
+3. Po autoryzacji (`pkexec` w GUI / `sudo` w CLI) wykonuje:
+   - `apt-get update && apt-get upgrade -y`
+   - `dinstall --update` (jeśli `dinstall` jest zainstalowany)
+   - Jeśli w manifeście jest wyższa wersja punktowa, pobiera paczkę `.deb` do `/tmp/devlabos-update/`, weryfikuje `SHA256`, instaluje przez `dpkg -i` + `apt-get install -f -y` i aktualizuje `VERSION` w `/etc/devlabos-release`.
+
+### Jak wydać kolejną aktualizację punktową (np. `1.0.1`)
+1. Zbuduj paczkę `.deb` zawierającą łatkę (np. doinstalowującą `policykit-1-gnome`, `gdebi` oraz konfigurującą grupę `sudo` w istniejących instalacjach) i wgraj ją do GitHub Releases.
+2. Oblicz sumę kontrolną paczki: `sha256sum devlabos-patch-1.0.1.deb`.
+3. Zaktualizuj `updates/manifest.json`: ustaw `"latest_version": "1.0.1"` i dodaj wpis w tablicy `"releases"` z polami `"patch_deb_url"` oraz `"patch_sha256"`.
+4. Wypchnij zmiany na `main` — strona oraz manifest OTA opublikują się automatycznie, a użytkownicy otrzymają powiadomienie przez `devlabos-update --notify`.

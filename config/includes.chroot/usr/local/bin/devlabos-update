@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""DevLabOS OTA Updater (devlabos-update).
+
+Sprawdza i instaluje aktualizacje punktowe DevLabOS, pakiety bazowe Debiana 12
+oraz narzędzie dinstall. Obsługuje tryb GUI (GTK 3) oraz CLI (--check, --cli, --notify).
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+
+RELEASE_FILE = "/etc/devlabos-release"
+MANIFEST_URL = "https://devlabos.devlabstudy.ovh/updates/manifest.json"
+GITHUB_API_URL = "https://api.github.com/repos/DevLabStudy/devlabos/releases/latest"
+TMP_UPDATE_DIR = "/tmp/devlabos-update"
+
+
+def parse_version(ver_str):
+    """Zamienia ciąg wersji (np. '1.0.1') na krotkę liczb do porównania."""
+    parts = re.findall(r"\d+", str(ver_str))
+    return tuple(int(p) for p in parts) if parts else (0,)
+
+
+def read_local_release():
+    """Odczytuje bieżące informacje o wersji z /etc/devlabos-release."""
+    info = {
+        "NAME": "DevLabOS",
+        "VERSION": "1.0",
+        "CODENAME": "Vanguard",
+        "BUILD_CHANNEL": "stable",
+    }
+    if not os.path.exists(RELEASE_FILE):
+        return info
+    with open(RELEASE_FILE, "r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            info[key.strip()] = val.strip().strip('"').strip("'")
+    return info
+
+
+def update_local_version(new_version):
+    """Aktualizuje pole VERSION w /etc/devlabos-release."""
+    if not os.path.exists(RELEASE_FILE):
+        return
+    with open(RELEASE_FILE, "r", encoding="utf-8") as fh:
+        lines = fh.readlines()
+    updated = False
+    new_lines = []
+    for line in lines:
+        if line.strip().startswith("VERSION="):
+            new_lines.append(f'VERSION="{new_version}"\n')
+            updated = True
+        else:
+            new_lines.append(line)
+    if not updated:
+        new_lines.append(f'VERSION="{new_version}"\n')
+    with open(RELEASE_FILE, "w", encoding="utf-8") as fh:
+        fh.writelines(new_lines)
+
+
+def fetch_json(url, timeout=10):
+    """Pobiera i parsuje JSON z podanego adresu URL."""
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "DevLabOS-OTA-Updater/1.0"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def fetch_manifest():
+    """Pobiera manifest OTA z oficjalnego serwera lub z GitHub Releases API."""
+    try:
+        data = fetch_json(MANIFEST_URL)
+        if "latest_version" in data:
+            return data, "manifest"
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+        pass
+
+    gh = fetch_json(GITHUB_API_URL)
+    tag = str(gh.get("tag_name", "1.0")).lstrip("v")
+    fallback = {
+        "latest_version": tag,
+        "codename": gh.get("name", "Vanguard"),
+        "channel": "stable",
+        "releases": [
+            {
+                "version": tag,
+                "notes": gh.get("body", "Wydanie DevLabOS z GitHub Releases."),
+                "patch_deb_url": "",
+                "patch_sha256": "",
+            }
+        ],
+    }
+    return fallback, "github"
+
+
+def verify_sha256(filepath, expected_sha):
+    """Weryfikuje sumę kontrolną SHA256 pobranego pliku."""
+    if not expected_sha:
+        return True
+    h = hashlib.sha256()
+    with open(filepath, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest().lower() == expected_sha.strip().lower()
+
+
+def download_file(url, dest_path):
+    """Pobiera plik z podanego URL do wskazanej ścieżki."""
+    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+    req = urllib.request.Request(url, headers={"User-Agent": "DevLabOS-OTA-Updater/1.0"})
+    with urllib.request.urlopen(req, timeout=60) as resp, open(dest_path, "wb") as out:
+        shutil.copyfileobj(resp, out)
+
+
+def run_privileged_script(script_body, use_pkexec=False, log_cb=None):
+    """Uruchamia skrypt powłoki z uprawnieniami administratora (pkexec lub sudo)."""
+    fd, script_path = tempfile.mkstemp(prefix="devlabos-ota-", suffix=".sh")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("#!/usr/bin/env bash\nset -euo pipefail\n")
+            fh.write(script_body)
+        os.chmod(script_path, 0o755)
+        if os.geteuid() == 0:
+            cmd = [script_path]
+        elif use_pkexec and shutil.which("pkexec"):
+            cmd = ["pkexec", script_path]
+        else:
+            cmd = ["sudo", script_path]
+
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        for line in proc.stdout:
+            if log_cb:
+                log_cb(line.rstrip("\n"))
+            else:
+                print(line, end="")
+        proc.wait()
+        return proc.returncode
+    finally:
+        if os.path.exists(script_path):
+            os.remove(script_path)
+
+
+def perform_update(manifest, local_info, use_pkexec=False, log_cb=None):
+    """Wykonuje pełną aktualizację: apt-get, dinstall oraz opcjonalną łatkę OTA .deb."""
+    log = log_cb or print
+    latest = manifest.get("latest_version", local_info["VERSION"])
+    current = local_info["VERSION"]
+    has_ota = parse_version(latest) > parse_version(current)
+
+    commands = [
+        "echo '[1/3] Aktualizacja pakietów bazowych Debian 12...'",
+        "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y",
+    ]
+
+    if shutil.which("dinstall"):
+        commands.append("echo '[2/3] Aktualizacja narzędzia dinstall...'")
+        commands.append("dinstall --update || true")
+    else:
+        commands.append("echo '[2/3] dinstall nie jest zainstalowany — pomijanie.'")
+
+    if has_ota:
+        releases = manifest.get("releases", [])
+        target_rel = next((r for r in releases if r.get("version") == latest), None)
+        deb_url = target_rel.get("patch_deb_url", "") if target_rel else ""
+        deb_sha = target_rel.get("patch_sha256", "") if target_rel else ""
+
+        if deb_url:
+            os.makedirs(TMP_UPDATE_DIR, exist_ok=True)
+            deb_path = os.path.join(TMP_UPDATE_DIR, f"devlabos-patch-{latest}.deb")
+            log(f"[3/3] Pobieranie łatki OTA {latest} z {deb_url}...")
+            download_file(deb_url, deb_path)
+            if not verify_sha256(deb_path, deb_sha):
+                raise RuntimeError("Błąd weryfikacji SHA256 pobranej paczki .deb!")
+            commands.append(f"echo '[3/3] Instalacja łatki DevLabOS {latest}...'")
+            commands.append(f"dpkg -i '{deb_path}' && apt-get install -f -y")
+        commands.append(
+            f"sed -i 's/^VERSION=.*/VERSION=\"{latest}\"/' '{RELEASE_FILE}' || true"
+        )
+    else:
+        commands.append("echo '[3/3] System DevLabOS jest w najnowszej wersji punktowej.'")
+
+    rc = run_privileged_script("\n".join(commands) + "\n", use_pkexec=use_pkexec, log_cb=log_cb)
+    if rc != 0:
+        raise RuntimeError(f"Proces aktualizacji zakończył się kodem błędu {rc}.")
+    log("Aktualizacja zakończona pomyślnie!")
+
+
+def cmd_check():
+    """Sprawdza dostępność aktualizacji w trybie tekstowym."""
+    local = read_local_release()
+    manifest, source = fetch_manifest()
+    latest = manifest.get("latest_version", local["VERSION"])
+    print(f"Obecna wersja: {local['NAME']} {local['VERSION']} ({local['CODENAME']})")
+    print(f"Najnowsza wersja ({source}): {latest}")
+    if parse_version(latest) > parse_version(local["VERSION"]):
+        print(f"Dostępna aktualizacja punktowa: {local['VERSION']} -> {latest}")
+        return 0
+    print("System DevLabOS jest aktualny.")
+    return 0
+
+
+def cmd_notify():
+    """Sprawdza aktualizacje w tle i wysyła powiadomienie pulpitowe notify-send."""
+    try:
+        local = read_local_release()
+        manifest, _ = fetch_manifest()
+        latest = manifest.get("latest_version", local["VERSION"])
+        if parse_version(latest) > parse_version(local["VERSION"]) and shutil.which("notify-send"):
+            subprocess.run(
+                [
+                    "notify-send",
+                    "-i",
+                    "system-software-update",
+                    "Dostępna aktualizacja DevLabOS",
+                    f"Nowa wersja {latest} jest gotowa. Uruchom Aktualizacje systemu DevLabOS.",
+                ],
+                check=False,
+            )
+    except Exception:
+        pass
+    return 0
+
+
+def launch_gui():
+    """Uruchamia graficzny interfejs GTK 3 w ciemnej stylistyce DevLabOS."""
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import GLib, Gtk
+    import threading
+
+    css = b"""
+    window { background-color: #090d16; color: #f8fafc; }
+    .card { background-color: #131c2e; border-radius: 12px; padding: 16px; border: 1px solid rgba(255,255,255,0.08); }
+    .title { font-size: 18px; font-weight: bold; color: #f8fafc; }
+    .accent { color: #4ade80; font-weight: bold; }
+    button.primary { background: #4ade80; color: #090d16; font-weight: bold; border-radius: 8px; padding: 8px 16px; }
+    textview, textview text { background-color: #090d16; color: #cbd5e1; font-family: monospace; }
+    """
+    provider = Gtk.CssProvider()
+    provider.load_from_data(css)
+    Gtk.StyleContext.add_provider_for_screen(
+        Gtk.Window().get_screen(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    )
+
+    win = Gtk.Window(title="Aktualizacje systemu DevLabOS")
+    win.set_default_size(560, 400)
+    win.set_border_width(18)
+
+    vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+    win.add(vbox)
+
+    local = read_local_release()
+    header = Gtk.Label()
+    header.set_markup(
+        f"<span size='large' weight='bold'>DevLabOS {local['VERSION']} „{local['CODENAME']}”</span>"
+    )
+    header.set_halign(Gtk.Align.START)
+    vbox.pack_start(header, False, False, 0)
+
+    status_lbl = Gtk.Label(label="Sprawdzanie dostępności aktualizacji OTA...")
+    status_lbl.set_halign(Gtk.Align.START)
+    vbox.pack_start(status_lbl, False, False, 0)
+
+    scroll = Gtk.ScrolledWindow()
+    scroll.set_vexpand(True)
+    log_view = Gtk.TextView()
+    log_view.set_editable(False)
+    log_buf = log_view.get_buffer()
+    scroll.add(log_view)
+    vbox.pack_start(scroll, True, True, 0)
+
+    btn_box = Gtk.Box(spacing=10)
+    update_btn = Gtk.Button(label="Zainstaluj aktualizacje")
+    update_btn.get_style_context().add_class("primary")
+    update_btn.set_sensitive(False)
+    close_btn = Gtk.Button(label="Zamknij")
+    close_btn.connect("clicked", lambda *_: Gtk.main_quit())
+    btn_box.pack_end(close_btn, False, False, 0)
+    btn_box.pack_end(update_btn, False, False, 0)
+    vbox.pack_start(btn_box, False, False, 0)
+
+    state = {"manifest": None}
+
+    def append_log(msg):
+        GLib.idle_add(
+            lambda: log_buf.insert(log_buf.get_end_iter(), msg + "\n")
+        )
+
+    def check_worker():
+        try:
+            manifest, src = fetch_manifest()
+            state["manifest"] = manifest
+            latest = manifest.get("latest_version", local["VERSION"])
+            if parse_version(latest) > parse_version(local["VERSION"]):
+                text = f"Dostępna nowa wersja: {latest} (źródło: {src})"
+            else:
+                text = f"System jest aktualny ({local['VERSION']}). Możesz zaktualizować pakiety Debian/dinstall."
+            GLib.idle_add(lambda: (status_lbl.set_text(text), update_btn.set_sensitive(True)))
+        except Exception as exc:
+            GLib.idle_add(lambda: status_lbl.set_text(f"Błąd sprawdzania: {exc}"))
+
+    def on_update_clicked(_btn):
+        update_btn.set_sensitive(False)
+        status_lbl.set_text("Trwa aktualizacja systemu...")
+
+        def run_worker():
+            try:
+                perform_update(state["manifest"], local, use_pkexec=True, log_cb=append_log)
+                GLib.idle_add(lambda: status_lbl.set_text("Aktualizacja zakończona pomyślnie!"))
+            except Exception as exc:
+                append_log(f"BŁĄD: {exc}")
+                GLib.idle_add(lambda: (status_lbl.set_text("Aktualizacja nie powiodła się."), update_btn.set_sensitive(True)))
+
+        threading.Thread(target=run_worker, daemon=True).start()
+
+    update_btn.connect("clicked", on_update_clicked)
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    threading.Thread(target=check_worker, daemon=True).start()
+    Gtk.main()
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description="DevLabOS OTA Updater")
+    parser.add_argument("--check", action="store_true", help="Sprawdź dostępność aktualizacji")
+    parser.add_argument("--cli", action="store_true", help="Wykonaj pełną aktualizację w terminalu")
+    parser.add_argument("--notify", action="store_true", help="Sprawdź w tle i wyślij powiadomienie")
+    args = parser.parse_args()
+
+    if args.notify:
+        return cmd_notify()
+    if args.check:
+        return cmd_check()
+    if args.cli:
+        local = read_local_release()
+        manifest, _ = fetch_manifest()
+        perform_update(manifest, local, use_pkexec=False)
+        return 0
+    return launch_gui()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
